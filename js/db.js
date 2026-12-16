@@ -728,7 +728,13 @@ const DB = {
                 for (const b of bills) {
                     const currentSplits = this.getSplits(b.id);
                     const newEval = Logic.calculateBillSplits(b.amount, b.period_start, b.period_end, contracts);
-                    const isSame = Logic.areSplitsEquivalent(currentSplits, newEval.splits);
+                    // الحفاظ على الإسناد اليدوي للمستأجر في فاتورة شاغرة فقط، دون تغيير سلوك الفواتير الأخرى
+                    const hasManualVacancySplit =
+                        newEval.splits.length === 0 &&
+                        b.status === 'posted' &&
+                        b.review_reason === newEval.reason &&
+                        currentSplits.some(s => s.contract_id === null);
+                    const isSame = hasManualVacancySplit || Logic.areSplitsEquivalent(currentSplits, newEval.splits);
                     if (!isSame) {
                         // تحويل الفاتورة المتأثرة تلقائياً إلى حالة بانتظار المراجعة
                         DB.sqlDb.run(`
@@ -752,6 +758,21 @@ const DB = {
                 await DB.transaction(() => {
                     const contracts = DB.Repos.Contracts.getByPropertyDetailed(bill.property_id);
                     const splitEval = Logic.calculateBillSplits(bill.amount, bill.period_start, bill.period_end, contracts);
+                    // لا نحذف الإسناد اليدوي لمستأجر في فاتورة شاغرة ما دامت الدورة بلا عقد يغطيها
+                    const existingSplits = this.getSplits(billId);
+                    const hasManualVacancySplit =
+                        splitEval.splits.length === 0 &&
+                        bill.status === 'posted' &&
+                        bill.review_reason === splitEval.reason &&
+                        existingSplits.some(s => s.contract_id === null);
+                    if (hasManualVacancySplit) {
+                        DB.sqlDb.run(`
+                            UPDATE utility_bills
+                            SET review_reason = ?
+                            WHERE id = ?
+                        `, [splitEval.reason, billId]);
+                        return;
+                    }
                     DB.sqlDb.run('DELETE FROM utility_bill_splits WHERE bill_id = ?', [billId]);
                     for (const sp of splitEval.splits) {
                         DB.sqlDb.run(`

@@ -2179,6 +2179,45 @@ const App = {
                 </div>
             `);
 
+            // إضافة إمكانية الإسناد اليدوي للمستأجر عندما تكون الفاتورة ضمن عقار شاغر طوال فترة الدورة
+            const isVacantFullCycle = splits.length === 0;
+            if (isVacantFullCycle) {
+                const allTenants = DB.Repos.Tenants.getAllWithStats();
+                const tenantOptions = allTenants.map(t => {
+                    const tenantName = `${t.first_name} ${t.father_name} ${t.last_name}`.trim().replace(/\s+/g, ' ');
+                    const statusSuffix = t.status === 'نشط' ? '' : ` - ${t.status}`;
+                    return `<option value="${t.id}">${tenantName} (${t.national_id})${statusSuffix}</option>`;
+                }).join('');
+                const assignmentHtml = `
+                    <div class="card border-primary mb-3" id="vacantAssignmentSection">
+                        <div class="card-body py-2">
+                            <div class="small mb-2">
+                                <i class="bi bi-person-plus me-1"></i>
+                                <strong>إسناد يدوي:</strong> العقار شاغر طوال فترة الدورة ولا يوجد عقد نشط يغطيها. يمكنك اختيار المستأجر المترتب عليه المبلغ وإدخال المبلغ النهائي المعتمد.
+                            </div>
+                            <div class="row g-2 align-items-end">
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label fw-bold small mb-1" for="vacantTenantSelect">المستأجر المترتب عليه المبلغ</label>
+                                    <select class="form-select" id="vacantTenantSelect">
+                                        <option value="">-- اختر المستأجر --</option>
+                                        ${tenantOptions}
+                                    </select>
+                                </div>
+                                <div class="col-12 col-md-3">
+                                    <label class="form-label fw-bold small mb-1">فترة الدورة</label>
+                                    <input type="text" class="form-control" value="${Logic.formatDatePlain(bill.period_start)} ~ ${Logic.formatDatePlain(bill.period_end)}" disabled>
+                                </div>
+                                <div class="col-12 col-md-4">
+                                    <label class="form-label fw-bold small mb-1" for="vacantFinalAmount">المبلغ النهائي المعتمد المترتب على المستأجر (ل.س)</label>
+                                    <input type="number" class="form-control fw-bold split-amount-input" id="vacantFinalAmount" min="0" step="1" placeholder="أدخل المبلغ">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                document.getElementById('splitsTable').closest('.table-responsive').insertAdjacentHTML('afterend', assignmentHtml);
+            }
+
             const inputs = document.querySelectorAll('.split-amount-input');
             const totalDisp = document.getElementById('totalAllocatedDisplay');
             const calcTotal = () => {
@@ -2203,7 +2242,11 @@ const App = {
                 let sum = 0;
 
                 rows.forEach(tr => {
-                    const contractId = tr.querySelector('[name="contract_id"]').value;
+                    // تخطي صف التنبيه (لا توجد حصص مسجلة) عند غياب الحصص التلقائية
+                    const contractInput = tr.querySelector('[name="contract_id"]');
+                    if (!contractInput) return;
+
+                    const contractId = contractInput.value;
                     const tenantId = parseInt(tr.querySelector('[name="tenant_id"]').value, 10);
                     const overlapStart = tr.querySelector('[name="overlap_start"]').value;
                     const overlapEnd = tr.querySelector('[name="overlap_end"]').value;
@@ -2222,6 +2265,35 @@ const App = {
                         final_amount: finalAmount
                     });
                 });
+
+                if (isVacantFullCycle) {
+                    const vacantTenantSelect = document.getElementById('vacantTenantSelect');
+                    const vacantAmountInput = document.getElementById('vacantFinalAmount');
+                    const selectedTenantId = vacantTenantSelect ? parseInt(vacantTenantSelect.value, 10) : NaN;
+                    const rawAmount = vacantAmountInput ? vacantAmountInput.value.trim() : '';
+
+                    if (!selectedTenantId) {
+                        await UI.showAlert('يرجى اختيار المستأجر المترتب عليه المبلغ قبل الاعتماد.');
+                        return;
+                    }
+                    if (rawAmount === '') {
+                        await UI.showAlert('يرجى إدخال المبلغ النهائي المعتمد المترتب على المستأجر المختار.');
+                        return;
+                    }
+
+                    const finalAmount = Logic.parseIntStrict(rawAmount);
+                    const daysCount = Logic.daysBetweenInclusive(bill.period_start, bill.period_end);
+                    sum += finalAmount;
+                    customSplits.push({
+                        contract_id: null,
+                        tenant_id: selectedTenantId,
+                        overlap_start: bill.period_start,
+                        overlap_end: bill.period_end,
+                        days_count: daysCount,
+                        suggested_amount: finalAmount,
+                        final_amount: finalAmount
+                    });
+                }
 
                 if (sum !== bill.amount) {
                     const proceed = await UI.showConfirm(`مجموع الحصص المعتمدة (${Logic.formatSYP(sum)}) لا يطابق إجمالي الفاتورة (${Logic.formatSYP(bill.amount)}). هل تريد المتابعة على هروب هذا الفارق؟`, 'تنبيه مطابق المبالغ', 'نعم، الاعتماد رغم الفارق', 'warning');
